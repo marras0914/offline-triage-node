@@ -36,6 +36,7 @@ function makeEnv({ fetchImpl, storage = {} }) {
     querySelector: () => els.submit,
   });
   for (const id of ['sosForm', 'statusMessage', 'retryNow', 'name', 'location', 'message']) els[id] = mk(id);
+  els.retryNow.hidden = true; // as in the markup
   els.submit = mk('submit');
   els.sosForm.querySelector = () => els.submit;
   els.sosForm.reset = function () { els.name.value = els.location.value = els.message.value = ''; };
@@ -101,6 +102,17 @@ function submit(env, msg = 'roof collapsed, person trapped') {
   return env.els.sosForm._handlers.submit({ preventDefault() {} });
 }
 
+// What the phone is still holding, whichever shape it is stored in.
+function heldMessages(env) {
+  const raw = JSON.parse(env.storage['triage.pending'] || '[]');
+  return (Array.isArray(raw) ? raw : [raw]).map((e) => e.payload.message);
+}
+const tick = () => new Promise((r) => setImmediate(r));
+const reply = (body, status = 200) => ({ status, ok: status < 400, json: async () => body });
+const heldFrom = (message) => ({
+  'triage.pending': JSON.stringify({ payload: { name: 'A', location: 'B', message }, at: 0 }),
+});
+
 // ============================================================ tests
 {
   // A successful send reports the id and keeps nothing on the phone.
@@ -133,7 +145,7 @@ function submit(env, msg = 'roof collapsed, person trapped') {
   check('and says NOT SENT YET rather than sent',
     /NOT SENT YET/.test(env.els.statusMessage.textContent));
   check('the held payload is what the person typed',
-    JSON.parse(env.storage['triage.pending']).payload.message === 'roof collapsed, person trapped');
+    heldMessages(env).join() === 'roof collapsed, person trapped');
 }
 
 {
@@ -164,6 +176,12 @@ function submit(env, msg = 'roof collapsed, person trapped') {
   check('a request that never sends is still on the phone', !!env.storage['triage.pending']);
   check('and the person is told it was not sent, not that it failed silently',
     /STILL NOT SENT|NOT SENT/.test(env.els.statusMessage.textContent));
+  check('the manual retry button stays hidden while still retrying', env.els.retryNow.hidden === true);
+  await env.advance(2 * 60 * 1000);
+  const stopped = calls;
+  await env.advance(60 * 60 * 1000);
+  check('retrying stops after the give-up window', calls === stopped);
+  check('and the page says so', /STILL NOT SENT/.test(env.els.statusMessage.textContent));
   check('the manual retry button is offered once retrying stops', env.els.retryNow.hidden === false);
 }
 
@@ -208,6 +226,147 @@ function submit(env, msg = 'roof collapsed, person trapped') {
   await run(env);
   await env.advance(30000);
   check('a request held across a reload is resumed and sent', /#99/.test(env.els.statusMessage.textContent));
+}
+
+{
+  // Refused on a RETRY, not on the first send. The page stops trying at that
+  // point, so it must stop claiming that it is still trying.
+  let calls = 0;
+  const env = makeEnv({
+    fetchImpl: async () => {
+      if (++calls === 1) throw new Error('down');
+      return reply({ status: 'rejected', message: 'Please describe what you need.' }, 400);
+    },
+  });
+  await run(env);
+  await submit(env);
+  await env.advance(60000);
+  const text = env.els.statusMessage.textContent;
+  check('a retry refused with a 400 stops retrying', calls === 2);
+  check('and no longer claims to be saved or still trying',
+    /NOT SENT/.test(text) && !/NOT SENT YET|still trying|saved on this phone/i.test(text));
+  check('and gives the server reason', /Please describe what you need/.test(text));
+}
+
+{
+  // Same refusal after a reload, when the form is empty and the held copy is the
+  // only one. Dropping it would lose what the person typed.
+  const env = makeEnv({
+    fetchImpl: async () => reply({ status: 'rejected', message: 'Refused.' }, 400),
+    storage: heldFrom('typed before the reload'),
+  });
+  await run(env);
+  await env.advance(60000);
+  check('a refusal after a reload is reported', /NOT SENT\. Refused/.test(env.els.statusMessage.textContent));
+  check('and hands the words back to be edited', env.els.message.value === 'typed before the reload');
+}
+
+{
+  // Two unsent requests on one phone: neither may displace the other.
+  let up = false;
+  const sent = [];
+  const env = makeEnv({
+    fetchImpl: async (url, opts) => {
+      if (!up) throw new Error('down');
+      sent.push(JSON.parse(opts.body).message);
+      return reply({ status: 'received', id: String(sent.length) });
+    },
+    storage: heldFrom('first'),
+  });
+  await run(env);
+  await submit(env, 'second');
+  check('a second request does not overwrite an unsent one', heldMessages(env).join() === 'first,second');
+  await submit(env, 'second');
+  check('tapping submit again does not hold a second copy', heldMessages(env).join() === 'first,second');
+  up = true;
+  await env.advance(60000);
+  check('both are delivered once back in range', sent.join() === 'first,second');
+  check('and neither is left on the phone', !env.storage['triage.pending']);
+}
+
+{
+  // The new request gets through while an older one is still held. "Received" on
+  // its own would tell the person everything had been sent.
+  const env = makeEnv({
+    fetchImpl: async (url, opts) => (JSON.parse(opts.body).message === 'first'
+      ? reply({}, 503) : reply({ status: 'received', id: '8' })),
+    storage: heldFrom('first'),
+  });
+  await run(env);
+  await submit(env, 'second');
+  const text = env.els.statusMessage.textContent;
+  check('success for one request does not hide another still unsent', /#8/.test(text) && /NOT SENT/.test(text));
+  check('and the unsent one is still held', heldMessages(env).join() === 'first');
+}
+
+{
+  // One request the node keeps failing on must not block those behind it.
+  const env = makeEnv({
+    fetchImpl: async (url, opts) => (JSON.parse(opts.body).message === 'first'
+      ? reply({}, 500) : reply({ status: 'received', id: '9' })),
+    storage: { 'triage.pending': JSON.stringify([
+      { id: 'a', at: 0, payload: { name: 'A', location: 'B', message: 'first' } },
+      { id: 'b', at: 0, payload: { name: 'A', location: 'B', message: 'second' } },
+    ]) },
+  });
+  await run(env);
+  await env.advance(20000);
+  check('a request the node cannot store does not block the next', heldMessages(env).join() === 'first');
+}
+
+{
+  // Someone typing a new request when an old one finally gets through.
+  const env = makeEnv({ fetchImpl: ok({ status: 'received', id: '5' }), storage: heldFrom('first') });
+  await run(env);
+  env.els.message.value = 'half-typed second request';
+  await env.advance(20000);
+  check('a background delivery does not wipe what is being typed',
+    env.els.message.value === 'half-typed second request');
+}
+
+{
+  // The first send is slow (the model takes 14-57s) and an old retry timer fires
+  // meanwhile. The new request must not be posted twice.
+  const seen = [];
+  const releases = [];
+  const env = makeEnv({
+    fetchImpl: async (url, opts) => {
+      const m = JSON.parse(opts.body).message;
+      seen.push(m);
+      if (m === 'second') await new Promise((r) => { releases.push(r); });
+      return reply({ status: 'received', id: m === 'first' ? '1' : '2' });
+    },
+    storage: heldFrom('first'),
+  });
+  await run(env);
+  const pending = submit(env, 'second');
+  // Not awaited: the unfixed page re-posts "second" here and would hang on it.
+  env.advance(20000);
+  await tick(); await tick();
+  check('a retry does not re-post a request already being sent', seen.filter((m) => m === 'second').length === 1);
+  check('and an older delivery does not read as success for the new one',
+    !/received/i.test(env.els.statusMessage.textContent));
+  releases.forEach((r) => r());
+  await pending;
+  check('and both are accounted for at the end',
+    /#2/.test(env.els.statusMessage.textContent) && /#1/.test(env.els.statusMessage.textContent));
+}
+
+{
+  // Private browsing can refuse localStorage. The page says it will keep trying,
+  // so it has to.
+  let calls = 0;
+  const env = makeEnv({
+    fetchImpl: async () => {
+      if (++calls === 1) throw new Error('down');
+      return reply({ status: 'received', id: '21' });
+    },
+  });
+  env.localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+  await run(env);
+  await submit(env);
+  await env.advance(20000);
+  check('retrying works when the phone refuses storage', /#21/.test(env.els.statusMessage.textContent));
 }
 
 // ============================================================ report

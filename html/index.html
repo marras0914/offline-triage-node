@@ -61,16 +61,43 @@
         // moving. Losing the network mid-submit used to lose what they typed and
         // tell them to try again — asking a frightened person to retype an
         // emergency. The phone is a perfectly good place to keep it meanwhile.
+        //
+        // A list, not a single slot. One phone often speaks for several people,
+        // and with one slot a second request silently replaced an unsent first.
         var PENDING = 'triage.pending';
+        // Private browsing can refuse localStorage. The list then lives only as
+        // long as this page does, but retrying still works — and it has to,
+        // because the page tells the person that it will.
+        var memoryOnly = null;
         function loadPending() {
-            try { return JSON.parse(localStorage.getItem(PENDING) || 'null'); } catch (e) { return null; }
+            if (memoryOnly) return memoryOnly;
+            try {
+                var held = JSON.parse(localStorage.getItem(PENDING) || '[]');
+                // Earlier versions of this page stored one bare request.
+                if (held && held.payload) held = [{ id: 'earlier', payload: held.payload, at: held.at }];
+                return Array.isArray(held) ? held : [];
+            } catch (e) { return []; }
         }
-        function savePending(p) {
-            // Private browsing can refuse this. Nothing to be done, and it must
-            // not stop the send attempt itself.
-            try { localStorage.setItem(PENDING, JSON.stringify(p)); } catch (e) {}
+        function savePending(list) {
+            try {
+                if (list.length) localStorage.setItem(PENDING, JSON.stringify(list));
+                else localStorage.removeItem(PENDING);
+                memoryOnly = null;
+            } catch (e) { memoryOnly = list; }
         }
-        function clearPending() { try { localStorage.removeItem(PENDING); } catch (e) {} }
+        // Tapping submit again on the same text is the same request, not another.
+        function hold(payload) {
+            var list = loadPending(), text = JSON.stringify(payload);
+            for (var i = 0; i < list.length; i++) {
+                if (JSON.stringify(list[i].payload) === text) return list[i];
+            }
+            var entry = { id: Date.now() + '-' + Math.random(), payload: payload, at: Date.now() };
+            savePending(list.concat([entry]));
+            return entry;
+        }
+        function release(id) {
+            savePending(loadPending().filter(function (e) { return e.id !== id; }));
+        }
 
         async function send(payload) {
             var response;
@@ -85,10 +112,11 @@
             } catch (networkError) {
                 var offline = new Error('no answer from the node');
                 offline.retryable = true;
+                offline.blocked = true;
                 throw offline;
             }
 
-            var result = await response.json().catch(function () { return {}; });
+            var result = (await response.json().catch(function () { return {}; })) || {};
 
             // A crashed n8n execution answers 200 with an empty body, so
             // response.ok alone would show "help is coming" when nothing was
@@ -101,9 +129,36 @@
                 // same content would only be refused again. Everything else — a
                 // rate-limit shed, a restarting node — is worth retrying.
                 failure.retryable = response.status !== 400;
+                // Out of range, or shedding load: no point trying the rest of the
+                // list this time round. Any other failure may be about this one
+                // request, and must not block the ones held behind it.
+                failure.blocked = response.status === 429;
                 throw failure;
             }
             return result;
+        }
+
+        // One attempt at one held request. It leaves the phone only when the node
+        // confirms it or refuses it outright. A second caller joins an attempt
+        // already under way: the model can take a minute, and a retry timer
+        // firing meanwhile must not post the same request twice.
+        var inFlight = {};
+        function deliver(entry) {
+            if (inFlight[entry.id]) return inFlight[entry.id];
+            inFlight[entry.id] = send(entry.payload).then(function (result) {
+                release(entry.id);
+                return { result: result };
+            }, function (error) {
+                if (error.retryable === false) release(entry.id);
+                return { error: error };
+            }).then(function (outcome) {
+                delete inFlight[entry.id];
+                return outcome;
+            });
+            return inFlight[entry.id];
+        }
+        function waiting() {
+            return loadPending().filter(function (e) { return !inFlight[e.id]; });
         }
 
         // Escalating retry, because the phone's battery is part of the emergency.
@@ -130,6 +185,10 @@
         var retryTimer = null;
         var attempt = 0;
         var startedAt = 0;
+        var retrying = false;    // a background round is under way
+        var submitting = false;  // the person just tapped submit
+        // What happened to older requests while a new one was being sent.
+        var earlier = null;
 
         function stopRetrying() {
             if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
@@ -139,55 +198,94 @@
             return BACKOFF_MS[Math.min(n, BACKOFF_MS.length - 1)];
         }
 
+        // False means the give-up window has passed and nothing is scheduled.
         function startRetrying(reset) {
             if (reset) { attempt = 0; startedAt = Date.now(); }
-            if (!startedAt) startedAt = Date.now();
             stopRetrying();
-
-            if (Date.now() - startedAt > GIVE_UP_AFTER_MS) {
-                // Never silently. The payload is still in localStorage, so this is
-                // "paused", not "lost", and the wording has to say which.
-                show("STILL NOT SENT after 20 minutes. Your request is saved on this phone "
-                   + "but the network is not reachable. Find a triage coordinator in person. "
-                   + "Tap “Try again” if you move somewhere with signal.", RED);
-                retryButton.hidden = false;
-                return;
-            }
-
-            var wait = backoffFor(attempt);
-            retryTimer = setTimeout(async function () {
-                var pending = loadPending();
-                if (!pending) { stopRetrying(); return; }
-                attempt++;
-                try {
-                    reportSuccess(await send(pending.payload));
-                } catch (e) {
-                    if (!e.retryable) { clearPending(); stopRetrying(); return; }
-                    show("NOT SENT YET — saved on this phone, still trying (attempt "
-                       + attempt + "). Move closer to the network if you can.", RED);
-                    startRetrying(false);
-                }
-            }, wait);
+            if (Date.now() - startedAt > GIVE_UP_AFTER_MS) return false;
+            retryButton.hidden = true;
+            retryTimer = setTimeout(retryHeld, backoffFor(attempt));
+            return true;
         }
 
-        function reportSuccess(result) {
-            clearPending();
-            stopRetrying();
-            retryButton.hidden = true;
-            attempt = 0;
-            startedAt = 0;
+        function receivedText(result) {
             if (result.already_logged) {
                 // An identical message inside ten minutes is recorded against the
                 // request already in the queue. Saying so is more honest than
                 // implying a second request now exists.
-                show("We already have this request. It is in the queue"
-                    + (result.id ? " (#" + result.id + ")" : "") + " and help is being routed.", GREEN);
-            } else {
-                show(result.id
-                    ? "Request #" + result.id + " received. Help is being routed."
-                    : "Request received. Help is being routed.", GREEN);
+                return "We already have this request. It is in the queue"
+                    + (result.id ? " (#" + result.id + ")" : "") + " and help is being routed.";
             }
-            form.reset();
+            return result.id
+                ? "Request #" + result.id + " received. Help is being routed."
+                : "Request received. Help is being routed.";
+        }
+        function refusedText(error) {
+            return "NOT SENT. " + (error.detail ? error.detail + " " : "")
+                + "If this keeps failing, find a triage coordinator in person.";
+        }
+
+        // A refused request has left the phone's list, so put the words back in
+        // front of the person — unless they are already typing something else.
+        function handBack(payload) {
+            var ids = ['name', 'location', 'message'];
+            var fields = ids.map(function (id) { return document.getElementById(id); });
+            if (fields.some(function (f) { return f.value; })) return;
+            fields.forEach(function (f, i) { f.value = payload[ids[i]] || ''; });
+        }
+
+        async function retryHeld() {
+            retryTimer = null;
+            // The round already running schedules the next one when it ends.
+            if (retrying) return;
+            var queue = waiting();
+            if (!queue.length) return;
+
+            retrying = true;
+            attempt++;
+            var notes = [], refused = false;
+            for (var i = 0; i < queue.length; i++) {
+                var outcome = await deliver(queue[i]);
+                if (outcome.result) {
+                    notes.push(receivedText(outcome.result));
+                } else if (outcome.error.retryable === false) {
+                    refused = true;
+                    notes.push(refusedText(outcome.error));
+                    handBack(queue[i].payload);
+                } else if (outcome.error.blocked) {
+                    break;
+                }
+            }
+            retrying = false;
+
+            var left = waiting().length > 0;
+            var scheduled = left && startRetrying(false);
+            if (!left) stopRetrying();
+
+            if (submitting) {
+                // "Received" on screen now would read as the new request having
+                // arrived. The submit handler reports this with its own result.
+                if (notes.length) {
+                    earlier = {
+                        text: (earlier ? earlier.text + " " : "") + notes.join(" "),
+                        refused: refused || !!(earlier && earlier.refused)
+                    };
+                }
+                return;
+            }
+
+            if (scheduled) {
+                notes.push("NOT SENT YET — saved on this phone, still trying (attempt "
+                    + attempt + "). Move closer to the network if you can.");
+            } else if (left) {
+                // Never silently. The request is still held, so this is "paused",
+                // not "lost", and the wording has to say which.
+                notes.push("STILL NOT SENT after 20 minutes. Your request is saved on this phone "
+                    + "but the network is not reachable. Find a triage coordinator in person. "
+                    + "Tap “Try again” if you move somewhere with signal.");
+                retryButton.hidden = false;
+            }
+            if (notes.length) show(notes.join(" "), left || refused ? RED : GREEN);
         }
 
         form.addEventListener('submit', async function (e) {
@@ -197,6 +295,8 @@
             // several seconds of nothing happening, which is exactly when a
             // frightened person taps the button again.
             button.disabled = true;
+            submitting = true;
+            earlier = null;
             show("Sending... keep this page open.", AMBER);
 
             var payload = {
@@ -206,33 +306,46 @@
             };
             // Written down before the first attempt, so losing the network
             // mid-send cannot lose what the person typed.
-            savePending({ payload: payload, at: Date.now() });
+            var outcome = await deliver(hold(payload));
 
-            try {
-                reportSuccess(await send(payload));
-            } catch (error) {
-                if (error.retryable) {
-                    // Never "sent". It is on the phone, which is not the same
-                    // thing, and saying otherwise would be the worst kind of lie
-                    // this page could tell.
-                    show("NOT SENT YET — saved on this phone. It will keep trying by itself. "
-                        + "Stay on this page, and move closer to the network if you can.", RED);
-                    startRetrying(true);
-                } else {
-                    clearPending();
-                    retryButton.hidden = true;
-                    show("NOT SENT. " + (error.detail ? error.detail + " " : "")
-                        + "If this keeps failing, find a triage coordinator in person.", RED);
-                }
-            } finally {
-                button.disabled = false;
+            submitting = false;
+            button.disabled = false;
+
+            var text, colour = RED;
+            var left = waiting().length > 0;
+            if (outcome.result) {
+                text = receivedText(outcome.result);
+                colour = GREEN;
+                // Only what was sent. They may have started on the next one.
+                if (document.getElementById('message').value === payload.message) form.reset();
+            } else if (outcome.error.retryable === false) {
+                text = refusedText(outcome.error);
+            } else {
+                // Never "sent". It is on the phone, which is not the same
+                // thing, and saying otherwise would be the worst kind of lie
+                // this page could tell.
+                text = "NOT SENT YET — saved on this phone. It will keep trying by itself. "
+                    + "Stay on this page, and move closer to the network if you can.";
             }
+            if (earlier && earlier.text !== text) {
+                text += " Earlier request: " + earlier.text;
+                if (earlier.refused) colour = RED;
+            }
+            if (left && (outcome.result || outcome.error.retryable === false)) {
+                text += " An earlier request is still NOT SENT — saved on this phone, still trying.";
+                colour = RED;
+            }
+            earlier = null;
+            show(text, colour);
+
+            if (left) startRetrying(true);
+            else { stopRetrying(); retryButton.hidden = true; }
         });
 
         // Manual retry, for after the automatic attempts have stopped.
         retryButton.addEventListener('click', function () {
-            if (!loadPending()) { retryButton.hidden = true; return; }
             retryButton.hidden = true;
+            if (!loadPending().length) return;
             show("Trying again...", AMBER);
             startRetrying(true);
         });
@@ -242,13 +355,12 @@
         // waiting out a 60s delay while standing in signal.
         document.addEventListener('visibilitychange', function () {
             if (document.visibilityState !== 'visible') return;
-            if (!loadPending()) return;
             if (retryTimer) startRetrying(true);
         });
 
         // A request the phone carried out of range and back, or across a reload.
         (function resume() {
-            if (!loadPending()) return;
+            if (!loadPending().length) return;
             show("A request saved on this phone was never sent. Trying again now...", AMBER);
             startRetrying(true);
         })();

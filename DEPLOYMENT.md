@@ -19,7 +19,7 @@ offline-triage-node/
 │   └── default.conf            # portal :80, /api/sos proxy, rate limits, alarm :8081
 ├── html/
 │   ├── index.html              # the SOS form; holds and retries on the phone
-│   └── test-portal.mjs         # 17 offline-behaviour tests, no browser needed
+│   └── test-portal.mjs         # 37 offline-behaviour tests, no browser needed
 ├── watch/
 │   └── index.html              # the coordinator alarm page (:8081)
 ├── dns/
