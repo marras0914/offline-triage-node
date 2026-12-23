@@ -368,15 +368,49 @@ else
   SMOKE_OK=skipped
 fi
 
+# The dashboard is not on the intake path, so nothing above notices when it is
+# down. It once restarted 40 times, out of memory, behind a "Deployment complete"
+# banner. A started container proves nothing — in a crash loop it is always
+# starting — so ask NocoDB itself. Asked from the portal container, which has
+# wget, so this holds on a host with no curl.
+dashboard_answers() {
+  docker compose exec -T portal \
+    wget -q -T 5 -O- http://nocodb:8080/api/v1/health >/dev/null 2>&1
+}
+
+DASHBOARD_OK=0
+for attempt in $(seq 1 60); do
+  if dashboard_answers; then
+    DASHBOARD_OK=1
+    break
+  fi
+  if [ "$attempt" -eq 1 ]; then
+    printf '  Dashboard not answering yet; waiting for it...\n'
+  fi
+  sleep 2
+done
+if [ "$DASHBOARD_OK" = "1" ]; then
+  printf '  Dashboard (NocoDB): OK\n'
+else
+  printf '  Dashboard never answered after 60 attempts over ~2 minutes.\n'
+fi
+
 # ---------------------------------------------------------------------------
-if [ "$SMOKE_OK" = "0" ]; then
+if [ "$SMOKE_OK" = "0" ] || [ "$DASHBOARD_OK" = "0" ]; then
   printf '\n========================================================\n'
-  printf '  Deployment INCOMPLETE - intake never answered\n'
+  printf '  Deployment INCOMPLETE\n'
   printf '========================================================\n'
-  printf '  All five containers are up, but the smoke test never got a response,\n'
-  printf '  so the intake path is unproven. Do not hand this node to a\n'
-  printf '  coordinator until it is.\n'
-  printf '\n  Check:  docker compose logs n8n  |  docker compose logs portal\n'
+  if [ "$SMOKE_OK" = "0" ]; then
+    printf '  INTAKE never answered, so it is unproven whether a request for help\n'
+    printf '  would be stored.\n'
+    printf '    Check:  docker compose logs n8n  |  docker compose logs portal\n'
+  fi
+  if [ "$DASHBOARD_OK" = "0" ]; then
+    printf '  The DASHBOARD never answered, so coordinators cannot see the queue.\n'
+    printf '    Check:  docker compose ps nocodb  |  docker compose logs nocodb\n'
+    printf '    "heap out of memory" there means the node is short of RAM.\n'
+  fi
+  printf '\n  Do not hand this node to a coordinator until this is fixed.\n'
   printf '  Then re-run ./install.sh — it is safe to re-run.\n'
   printf '========================================================\n'
   exit 1

@@ -188,6 +188,43 @@ else
   bad "SMOKE_OK is never set on success"
 fi
 
+# The same guard, run for real: extracted, given each outcome, and judged on its
+# exit status and on whether it names the half that is broken.
+guard() { ( SMOKE_OK="$1"; DASHBOARD_OK="$2"; eval "$GUARD"; exit 0 ) > "$WORK/banner" 2>&1; echo $?; }
+says()  { if grep -q "$1" "$WORK/banner"; then echo yes; else echo no; fi; }
+
+check "intake and dashboard both up is a success" 0 "$(guard 1 1)"
+check "an untested intake (no curl) does not fail the install" 0 "$(guard skipped 1)"
+check "a dead dashboard exits non-zero" 1 "$(guard 1 0)"
+check "...and names the dashboard" yes "$(says DASHBOARD)"
+check "...without blaming intake, which works" no "$(says INTAKE)"
+check "a dead dashboard is not excused by a missing curl" 1 "$(guard skipped 0)"
+check "dead intake exits non-zero" 1 "$(guard 0 1)"
+check "...without blaming the dashboard" no "$(says DASHBOARD)"
+
+# ---------------------------------------------------------------------------
+# 5b. The dashboard wait. Intake never touches NocoDB, so a crash-looping
+#     dashboard went unnoticed behind a success banner.
+printf '\ndashboard check\n'
+
+WAIT="$(sed -n '/^dashboard_answers() {$/,/^}$/p; /^DASHBOARD_OK=0$/,/^done$/p' "$INSTALL_SH")"
+if [ -z "$WAIT" ]; then
+  bad "could not extract the dashboard wait from $INSTALL_SH"
+else
+  sleep() { :; }
+  UP_ON=0
+  docker() {
+    n=$(( $(cat "$WORK/calls") + 1 )); echo "$n" > "$WORK/calls"
+    [ "$UP_ON" -ne 0 ] && [ "$n" -ge "$UP_ON" ]
+  }
+  wait_for() { echo 0 > "$WORK/calls"; UP_ON="$1"; eval "$WAIT" >/dev/null; echo "$DASHBOARD_OK after $(cat "$WORK/calls")"; }
+
+  check "a dashboard already up is asked once" "1 after 1" "$(wait_for 1)"
+  check "a slow dashboard is waited for" "1 after 9" "$(wait_for 9)"
+  check "a dashboard that never answers is given up on" "0 after 60" "$(wait_for 0)"
+  unset -f docker sleep wait_for
+fi
+
 # ---------------------------------------------------------------------------
 # 6. Git Bash rewrites container-internal paths. It silently sent the step 5
 #    model restore to C:/Program Files/Git/root/.ollama, and separately sent the

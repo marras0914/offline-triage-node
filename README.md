@@ -18,7 +18,7 @@ cd offline-triage-node
 ./install.sh
 ```
 
-The installer asks for the node's static IP, then boots the stack, applies the schema, provisions the model, imports and activates the triage workflow, and smoke tests portal → n8n → Ollama → Postgres before it exits. It is safe to re-run: an existing `.env` is preserved, so secrets are never rotated out from under a live database.
+The installer asks for the node's static IP, then boots the stack, applies the schema, provisions the model, imports and activates the triage workflow, and smoke tests portal → n8n → Ollama → Postgres, and checks that the dashboard answers, before it exits. It is safe to re-run: an existing `.env` is preserved, so secrets are never rotated out from under a live database.
 
 When it finishes:
 
@@ -36,7 +36,7 @@ Two things the installer cannot do for you: attach the `triage` database as a No
 Three of these need neither the stack running nor a network, so they are worth running before you trust anything else. `test-schema.sh` needs Docker; the other two need nothing.
 
 ```bash
-./test-install.sh          # 24 assertions on the offline install path
+./test-install.sh          # 35 assertions on the installer
 ./db/test-schema.sh        # 39 schema assertions on a throwaway Postgres
 node html/test-portal.mjs  # 37 portal offline-behaviour tests
 ```
