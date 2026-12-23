@@ -36,7 +36,7 @@ Two things the installer cannot do for you: attach the `triage` database as a No
 Three of these need neither the stack running nor a network, so they are worth running before you trust anything else. `test-schema.sh` needs Docker; the other two need nothing.
 
 ```bash
-./test-install.sh          # 35 assertions on the installer
+./test-install.sh          # 43 assertions on the installer
 ./db/test-schema.sh        # 39 schema assertions on a throwaway Postgres
 node html/test-portal.mjs  # 45 portal tests
 ```
@@ -172,7 +172,7 @@ Partially verified already, on a dev box rather than target hardware: the schema
 Also in this phase, from review rather than the original plan:
 
 - [x] [Pin all image tags](https://github.com/marras0914/offline-triage-node/issues/17) — all six pinned to exact patch versions, each verified rather than assumed. A stale `ollama:latest` at 0.19.0 had been sitting in a local cache while 0.32.15 was current, so earlier benchmarks ran against a version nobody had chosen
-- [x] [Offline bootstrap](https://github.com/marras0914/offline-triage-node/issues/21) — `scripts/make-offline-bundle.sh` stages every image and the model (~12.7GB, so a 32GB stick); `install.sh` loads from it without touching the network. Run end to end with no network on 2026-08-27: images loaded from the bundle, the model restored from media, a live submission classified by it. Four bugs found in the attempt, all fixed and covered by `./test-install.sh` ([write-up](docs/the-install-that-could-never-work.md))
+- [x] [Offline bootstrap](https://github.com/marras0914/offline-triage-node/issues/21) — `scripts/make-offline-bundle.sh` stages every image and the model (~5.8GB with the 8B model, so a 16GB stick); `install.sh` loads from it without touching the network. Run end to end with no network on 2026-08-27: images loaded from the bundle, the model restored from media, a live submission classified by it. Four bugs found in the attempt, all fixed and covered by `./test-install.sh` ([write-up](docs/the-install-that-could-never-work.md))
 - [x] [Coordinator runbook](https://github.com/marras0914/offline-triage-node/issues/18) — [OPERATIONS.md](OPERATIONS.md), plus the `review_pile` / `queue_health` views and an audit trail so "nobody looked" is visible rather than silent
 - [x] [Rate limiting](https://github.com/marras0914/offline-triage-node/issues/19) — per-device and global caps in nginx, and a shed request is told so in readable JSON. Measured 2026-08-27 rather than guessed: 12 concurrent submissions from one device yield 2 accepted and 10 rejected in ~16ms, and 10 concurrent from 5 devices yield exactly 8 accepted. The global cap of 8 is now derived from the model timeout divided by measured service time rather than picked
 

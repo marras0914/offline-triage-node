@@ -58,7 +58,7 @@ COORD_PW="$(rand_hex)"
 
 PG_IMAGE="$(awk '/^  postgres:/ {f=1} f && /image:/ {print $2; exit}' docker-compose.yml)"
 N8N_IMAGE="$(awk '/^  n8n:/ {f=1} f && /image:/ {print $2; exit}' docker-compose.yml)"
-OLLAMA_IMAGE="$(awk '/^  ollama:/ {f=1} f && /image:/ {print $2; exit}' docker-compose.yml)"
+OLLAMA_IMAGE="$(sed -nE 's/.*image: \$\{OLLAMA_IMAGE:-(.+)\}.*/\1/p' docker-compose.yml)"
 
 CREDS_ERR="$(pwd -W 2>/dev/null || pwd)/.agent-eval-creds.err"
 

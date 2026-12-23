@@ -99,6 +99,28 @@ ensure_env TRIAGE_RO_PASSWORD "$(rand_hex)"
 ensure_env TRIAGE_COORD_PASSWORD "$(rand_hex)"
 ensure_env GENERIC_TIMEZONE "America/Chicago"
 
+# A bundle carries Ollama without its 4.3GB of CUDA libraries, under its own name
+# so that it cannot pass for the official image. Decided afresh on every run, and
+# only for the exact version compose pins: a slim image left over from an older
+# bundle must not hold a node back after the pin moves.
+PINNED_OLLAMA="$(sed -nE 's/.*image: \$\{OLLAMA_IMAGE:-(.+)\}.*/\1/p' docker-compose.yml)"
+[ -n "$PINNED_OLLAMA" ] || fail "could not read the Ollama image from docker-compose.yml"
+
+select_ollama_image() {
+  local want="triage-ollama-slim:${PINNED_OLLAMA##*:}" current rest
+  current="$(sed -n 's/^OLLAMA_IMAGE=//p' .env)"
+  # Anything else was put there by an operator, and is theirs to change.
+  case "$current" in '' | triage-ollama-slim:*) ;; *) return 0 ;; esac
+  docker image inspect "$want" >/dev/null 2>&1 || want=""
+  if [ "$current" = "$want" ]; then return 0; fi
+  # Rewritten in place, so .env keeps its permissions.
+  rest="$(grep -v '^OLLAMA_IMAGE=' .env || true)"
+  printf '%s\n' "$rest" > .env
+  if [ -n "$want" ]; then printf 'OLLAMA_IMAGE=%s\n' "$want" >> .env; fi
+}
+unset OLLAMA_IMAGE
+select_ollama_image
+
 set -a
 # shellcheck disable=SC1091
 . ./.env
@@ -111,6 +133,7 @@ WORKFLOW_FILE="n8n/workflows/sos-intake-triage.json"
 TRIAGE_MODEL="$(grep -oE "DEFAULT_MODEL = '[^']+'" "$WORKFLOW_FILE" | head -n1 | cut -d"'" -f2)"
 [ -n "$TRIAGE_MODEL" ] || fail "could not read DEFAULT_MODEL from $WORKFLOW_FILE"
 
+printf '  Ollama image: %s\n' "${OLLAMA_IMAGE:-$PINNED_OLLAMA}"
 printf '  Node IP: %s   Model: %s (from %s)\n' "$NODE_IP" "$TRIAGE_MODEL" "$WORKFLOW_FILE"
 
 # ---------------------------------------------------------------------------

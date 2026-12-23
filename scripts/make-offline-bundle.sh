@@ -32,8 +32,23 @@ MODEL="$(grep -oE "DEFAULT_MODEL = '[^']+'" "$WORKFLOW_FILE" | head -n1 | cut -d
 [ -n "$MODEL" ] || fail "could not read DEFAULT_MODEL from $WORKFLOW_FILE"
 
 # Pinned images, read from compose rather than duplicated here.
-IMAGES="$(grep -oE '^[[:space:]]+image:[[:space:]]*[^[:space:]]+' docker-compose.yml | awk '{print $2}')"
-[ -n "$IMAGES" ] || fail "no images found in docker-compose.yml"
+PINNED="$(grep -oE '^[[:space:]]+image:[[:space:]]*[^[:space:]]+' docker-compose.yml \
+  | awk '{print $2}' | sed -E 's/^\$\{[A-Z_]+:-(.+)\}$/\1/')"
+[ -n "$PINNED" ] || fail "no images found in docker-compose.yml"
+
+# Ollama is the exception: the bundle carries a slim build of the pinned version,
+# without 4.3GB of CUDA libraries. See ollama/Dockerfile for why, and for how it
+# is still tied to a known upstream digest.
+OLLAMA_DOCKERFILE="ollama/Dockerfile"
+OLLAMA_PIN="$(printf '%s\n' "$PINNED" | grep '^ollama/ollama:' || true)"
+OLLAMA_BASE="$(awk '/^FROM ollama\/ollama:/ {print $2; exit}' "$OLLAMA_DOCKERFILE")"
+[ -n "$OLLAMA_PIN" ] || fail "no ollama/ollama image found in docker-compose.yml"
+[ "${OLLAMA_BASE%@sha256:*}" = "$OLLAMA_PIN" ] \
+  || fail "$OLLAMA_DOCKERFILE builds from '$OLLAMA_BASE' but docker-compose.yml pins '$OLLAMA_PIN'. Update both, including the digest."
+SLIM="triage-ollama-slim:${OLLAMA_PIN##*:}"
+PULLED="$(printf '%s\n' "$PINNED" | grep -vxF "$OLLAMA_PIN")"
+IMAGES="$PULLED
+$SLIM"
 
 printf '========================================================\n'
 printf '  Building offline bundle\n'
@@ -45,10 +60,12 @@ mkdir -p "$BUNDLE"
 
 # ---------------------------------------------------------------------------
 printf '\n[1/5] Pulling images (needs a connection; this is the online step)...\n'
-for image in $IMAGES; do
+for image in $PULLED; do
   printf '  %s\n' "$image"
   docker pull -q "$image" >/dev/null || fail "could not pull $image"
 done
+printf '  %s (built from %s)\n' "$SLIM" "$OLLAMA_PIN"
+docker build -q -t "$SLIM" ollama >/dev/null || fail "could not build $SLIM from $OLLAMA_DOCKERFILE"
 
 printf '\n[2/5] Saving images to a single archive...\n'
 # One archive rather than one per image, so shared layers are stored once.
@@ -62,7 +79,7 @@ printf '\n[3/5] Pulling and exporting the model...\n'
 docker rm -f triage-bundle-ollama >/dev/null 2>&1 || true
 docker volume create triage_bundle_models >/dev/null
 docker run -d --name triage-bundle-ollama -v triage_bundle_models:/root/.ollama \
-  "$(echo "$IMAGES" | grep ollama | head -n1)" >/dev/null || fail "could not start Ollama"
+  "$SLIM" >/dev/null || fail "could not start Ollama"
 
 for _ in $(seq 1 60); do
   docker exec triage-bundle-ollama ollama list >/dev/null 2>&1 && break
@@ -127,6 +144,14 @@ printf '\n[5/5] Writing the manifest...\n'
   printf 'images:\n'
   for image in $IMAGES; do
     printf '  %s\n' "$image"
+    if [ "$image" = "$SLIM" ]; then
+      # Built here, so no registry can vouch for it. These say what it was built
+      # from and by what recipe. CRs are dropped so a Windows checkout agrees.
+      printf '    built from: %s\n' "$OLLAMA_BASE"
+      printf '    recipe:     %s sha256:%s\n' "$OLLAMA_DOCKERFILE" "$(tr -d '\r' < "$OLLAMA_DOCKERFILE" | sha256sum | cut -d' ' -f1)"
+      printf '    image id:   %s\n' "$(docker image inspect "$image" --format '{{.Id}}')"
+      continue
+    fi
     printf '    digest: %s\n' "$(docker image inspect "$image" --format '{{index .RepoDigests 0}}' 2>/dev/null || echo 'unknown')"
   done
   printf '\nfiles:\n'

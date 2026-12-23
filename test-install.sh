@@ -226,6 +226,44 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 5c. Which Ollama image a node runs. The bundle's slim build is used only when it
+#     is really loaded and is the version compose pins; a stale choice in .env
+#     would hold a node on an old version without saying so.
+printf '\nollama image choice\n'
+
+FN="$(sed -n '/^select_ollama_image() {$/,/^}$/p' "$INSTALL_SH")"
+if [ -z "$FN" ]; then
+  bad "could not extract select_ollama_image() from $INSTALL_SH"
+else
+  eval "$FN"
+  LOADED=""
+  docker() { [ "$3" = "$LOADED" ]; }   # docker image inspect <name>
+  choose() {  # <pinned> <loaded image> <.env line>
+    ( cd "$WORK" || exit 1
+      PINNED_OLLAMA="$1"; LOADED="$2"
+      printf 'NODE_IP=10.0.0.1\n%s\nPOSTGRES_PASSWORD=keep\n' "$3" > .env
+      select_ollama_image; select_ollama_image
+      [ "$(grep -cE '^(NODE_IP=10.0.0.1|POSTGRES_PASSWORD=keep)$' .env)" = 2 ] || echo "LOST SETTINGS"
+      sed -n 's/^OLLAMA_IMAGE=//p' .env )
+  }
+  check "no bundle means the official image" "" "$(choose ollama/ollama:2 '' '')"
+  check "a loaded slim image is used" triage-ollama-slim:2 "$(choose ollama/ollama:2 triage-ollama-slim:2 '')"
+  check "a slim image of another version is not" "" "$(choose ollama/ollama:2 triage-ollama-slim:1 '')"
+  check "a stale choice is dropped when the pin moves" "" "$(choose ollama/ollama:2 triage-ollama-slim:1 OLLAMA_IMAGE=triage-ollama-slim:1)"
+  check "...or replaced, when the new one is loaded" triage-ollama-slim:2 "$(choose ollama/ollama:2 triage-ollama-slim:2 OLLAMA_IMAGE=triage-ollama-slim:1)"
+  check "an operator's own image is left alone" my/ollama:9 "$(choose ollama/ollama:2 triage-ollama-slim:2 OLLAMA_IMAGE=my/ollama:9)"
+  unset -f docker choose
+fi
+
+PIN="$(sed -nE 's/.*image: \$\{OLLAMA_IMAGE:-(.+)\}.*/\1/p' docker-compose.yml)"
+BASE="$(awk '/^FROM ollama\/ollama:/ {print $2; exit}' ollama/Dockerfile)"
+check "the slim build starts from the version compose pins" "$PIN" "${BASE%@sha256:*}"
+case "$BASE" in
+  *@sha256:????????????????????????????????????????????????????????????????) ok "...pinned by digest, not just by tag" ;;
+  *) bad "ollama/Dockerfile does not pin its base by digest: $BASE" ;;
+esac
+
+# ---------------------------------------------------------------------------
 # 6. Git Bash rewrites container-internal paths. It silently sent the step 5
 #    model restore to C:/Program Files/Git/root/.ollama, and separately sent the
 #    eval harness to a module path that did not exist, so the suite exited

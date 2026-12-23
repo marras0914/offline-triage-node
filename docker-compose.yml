@@ -55,7 +55,9 @@ services:
       - edge_network
 
   ollama:
-    image: ollama/ollama:0.32.15
+    # install.sh points OLLAMA_IMAGE at the bundle's slim build of this same
+    # version when that is loaded (ollama/Dockerfile). Bump the two together.
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.32.15}
     restart: unless-stopped
     # Deliberately not published to the host: the model is reachable only over
     # internal Docker DNS, so nothing on the open guest VLAN can drive it.
