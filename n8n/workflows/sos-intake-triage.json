@@ -83,7 +83,7 @@
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ { \"status\": \"rejected\", \"message\": \"Please describe what you need.\" } }}",
+        "responseBody": "={{ { \"status\": \"rejected\", \"message\": \"Please describe what you need.\", \"message_es\": \"Describa lo que necesita.\" } }}",
         "options": {
           "responseCode": 400
         }

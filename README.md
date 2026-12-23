@@ -38,7 +38,7 @@ Three of these need neither the stack running nor a network, so they are worth r
 ```bash
 ./test-install.sh          # 35 assertions on the installer
 ./db/test-schema.sh        # 39 schema assertions on a throwaway Postgres
-node html/test-portal.mjs  # 37 portal offline-behaviour tests
+node html/test-portal.mjs  # 45 portal tests
 ```
 
 The triage quality suite needs a node that is already up with a model loaded, and is the gate for any prompt or model change — see [eval/README.md](eval/README.md):
@@ -57,7 +57,7 @@ What is verified, on developer machines rather than in a field:
 | --- | --- |
 | Triage quality | 54 cases, `llama3.1:8b` passes every gate — 100% recall over 29 Critical, 0 under-escalation ([eval/](eval/)). Re-run 2026-08-27 against a model restored from an offline bundle rather than pulled: identical on every gate |
 | Schema behaviour | 39 assertions, including that a household's *worse* follow-up is never hidden, that the coordinator dashboard cannot reach n8n's credential store or rewrite a triage result, and that the audit trail records who actually made an edit ([db/test-schema.sh](db/test-schema.sh)) |
-| Portal offline behaviour | 37 tests — holds a request on the phone, never reports a false success ([html/test-portal.mjs](html/test-portal.mjs)) |
+| Portal offline behaviour | 45 tests — holds a request on the phone, never reports a false success ([html/test-portal.mjs](html/test-portal.mjs)) |
 | Agent question answering | 10 questions, 0 fabricated ids, 7/8 facts ([eval/AGENT.md](eval/AGENT.md)) |
 | Hardware floor | a 2-core 2017 i5 runs 8B at 14s median, passing every gate |
 
@@ -184,7 +184,7 @@ Also in this phase, from review rather than the original plan:
 - [ ] [Walled garden](https://github.com/marras0914/offline-triage-node/issues/6) — pre-authorization access to the NUC on **port 80 only**; survivors never touch 5678 or 8080
 - [ ] [Captive portal redirect](https://github.com/marras0914/offline-triage-node/issues/7) — a phone joins and the OS opens the form by itself
 - [ ] [End-to-end mobile test](https://github.com/marras0914/offline-triage-node/issues/8) — a chaotic SOS from a handset arrives as a clean row in NocoDB
-- [ ] [Phone-side resilience](https://github.com/marras0914/offline-triage-node/issues/23) — the portal now holds a request in the phone's own storage and retries with backoff ([37 tests](html/test-portal.mjs)). A service worker for locked-screen delivery, and what captive webviews actually permit, both need real handsets
+- [ ] [Phone-side resilience](https://github.com/marras0914/offline-triage-node/issues/23) — the portal now holds a request in the phone's own storage and retries with backoff ([45 tests](html/test-portal.mjs)). A service worker for locked-screen delivery, and what captive webviews actually permit, both need real handsets
 - [ ] [Captive portal without a capable router](https://github.com/marras0914/offline-triage-node/issues/22) — solved for a consumer router: `--profile captive-dns` answers every hostname with the node, so only its DHCP-advertised DNS needs setting. The laptop-hotspot path probably cannot be solved
 
 ### Phase 3 — AI Hardening & Custom Tooling

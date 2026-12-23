@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Emergency Relief Network</title>
+    <title>Emergency Relief Network / Red de emergencia</title>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f4f4f5; color: #18181b; padding: 20px; max-width: 500px; margin: 0 auto; }
         .header { background-color: #ef4444; color: white; padding: 20px; border-radius: 8px 8px 0 0; text-align: center; }
@@ -19,30 +19,42 @@
         button:active { background-color: #dc2626; }
         button:disabled { background-color: #fca5a5; cursor: default; }
         .status { margin-top: 15px; text-align: center; font-weight: bold; }
+        .status p { margin: 0 0 10px; }
+        .header h2, .header p { margin: 0 0 8px; }
+        .hint { margin: -8px 0 15px; }
     </style>
 </head>
 <body>
     <div class="header">
-        <h2>Local Emergency Network</h2>
+        <!-- Both languages at once, with no switch to find. lang="es" is what
+             makes a screen reader change voice instead of reading Spanish with
+             an English one. -->
+        <h2>Local Emergency Network <br><span lang="es">Red local de emergencia</span></h2>
         <p>Submit a request for local offline assistance.</p>
+        <p lang="es">Envíe una solicitud de ayuda local, sin internet.</p>
     </div>
     <div class="form-container">
         <form id="sosForm">
-            <label for="name">Name or Family Name</label>
-            <input type="text" id="name" required placeholder="e.g., The Smith Family">
+            <label for="name">Name or Family Name / <span lang="es">Nombre o apellido</span></label>
+            <input type="text" id="name" required placeholder="Smith Family / Familia García">
 
-            <label for="location">Current Location</label>
-            <input type="text" id="location" required placeholder="e.g., Corner of 4th and Main">
+            <label for="location">Current Location / <span lang="es">Ubicación actual</span></label>
+            <input type="text" id="location" required placeholder="4th and Main / Calle 4 y Main">
 
-            <label for="message">What do you need?</label>
-            <textarea id="message" rows="4" required placeholder="Describe the emergency or supplies needed..."></textarea>
+            <label for="message">What do you need? / <span lang="es">¿Qué necesita?</span></label>
+            <textarea id="message" rows="4" required aria-describedby="messageHint" placeholder="Describe the emergency or supplies needed...&#10;Describa la emergencia o lo que necesita..."></textarea>
+            <!-- Spanish only: it is the Spanish reader who has reason to doubt it. -->
+            <p id="messageHint" class="hint" lang="es">Puede escribir en español.</p>
 
-            <button type="submit">Submit Request</button>
-            <div id="statusMessage" class="status"></div>
+            <button type="submit">Submit Request / <span lang="es">Enviar solicitud</span></button>
+            <div id="statusMessage" class="status" role="status">
+                <p id="statusEn"></p>
+                <p id="statusEs" lang="es"></p>
+            </div>
             <!-- Only shown once automatic retrying has stopped, so someone who
                  has moved somewhere with signal is not stuck waiting on a timer
                  that has given up. -->
-            <button type="button" id="retryNow" hidden>Try again</button>
+            <button type="button" id="retryNow" hidden>Try again / <span lang="es">Intentar de nuevo</span></button>
         </form>
     </div>
 
@@ -53,7 +65,88 @@
         var retryButton = document.getElementById('retryNow');
 
         var AMBER = "#d97706", GREEN = "#16a34a", RED = "#dc2626";
-        function show(text, colour) { statusDiv.textContent = text; statusDiv.style.color = colour; }
+        var statusEn = document.getElementById('statusEn');
+        var statusEs = document.getElementById('statusEs');
+
+        // Everything the page can tell someone about their request, in both
+        // languages side by side so that neither can be changed without seeing
+        // the other. Several of these say a request has NOT been sent; a person
+        // who cannot read that may walk away believing help is coming.
+        //
+        // `state` is what the tests assert on, so the wording can be improved
+        // without rewriting them.
+        var SAY = {
+            sending: function () { return { state: 'sending',
+                en: "Sending... keep this page open.",
+                es: "Enviando... no cierre esta página." }; },
+            retrying: function () { return { state: 'retrying',
+                en: "Trying again...",
+                es: "Intentando de nuevo..." }; },
+            resuming: function () { return { state: 'resuming',
+                en: "A request saved on this phone was never sent. Trying again now...",
+                es: "Una solicitud guardada en este teléfono nunca se envió. Intentando de nuevo..." }; },
+            received: function (result) {
+                var id = result.id ? " #" + result.id : "";
+                return { state: 'received',
+                    en: "Request" + id + " received. Help is being routed.",
+                    es: "Solicitud" + id + " recibida. Se está coordinando la ayuda." };
+            },
+            // An identical message inside ten minutes is recorded against the
+            // request already in the queue. Saying so is more honest than
+            // implying a second request now exists.
+            duplicate: function (result) {
+                var id = result.id ? " (#" + result.id + ")" : "";
+                return { state: 'duplicate',
+                    en: "We already have this request. It is in the queue" + id + " and help is being routed.",
+                    es: "Ya tenemos esta solicitud. Está en la lista" + id + " y se está coordinando la ayuda." };
+            },
+            refused: function (error) {
+                // A reason with no translation is still shown: English is more
+                // use to someone than no reason at all.
+                var en = error.detail, es = error.detailEs || error.detail;
+                return { state: 'refused',
+                    en: "NOT SENT. " + (en ? en + " " : "")
+                        + "If this keeps failing, find a triage coordinator in person.",
+                    es: "NO ENVIADA. " + (es ? es + " " : "")
+                        + "Si sigue fallando, busque en persona a un coordinador de emergencias." };
+            },
+            // Never "sent". It is on the phone, which is not the same thing, and
+            // saying otherwise would be the worst kind of lie this page could tell.
+            held: function () { return { state: 'held',
+                en: "NOT SENT YET — saved on this phone. It will keep trying by itself. "
+                    + "Stay on this page, and move closer to the network if you can.",
+                es: "TODAVÍA NO ENVIADA — guardada en este teléfono. Se seguirá intentando automáticamente. "
+                    + "No cierre esta página y, si puede, acérquese a la red." }; },
+            stillTrying: function (n) { return { state: 'held',
+                en: "NOT SENT YET — saved on this phone, still trying (attempt " + n + "). "
+                    + "Move closer to the network if you can.",
+                es: "TODAVÍA NO ENVIADA — guardada en este teléfono, seguimos intentando (intento " + n + "). "
+                    + "Acérquese a la red si puede." }; },
+            olderHeld: function () { return { state: 'held',
+                en: "An earlier request is still NOT SENT — saved on this phone, still trying.",
+                es: "Hay una solicitud anterior TODAVÍA NO ENVIADA — guardada en este teléfono, seguimos intentando." }; },
+            // The request is still held, so this is "paused", not "lost", and the
+            // wording has to say which.
+            paused: function () { return { state: 'paused',
+                en: "STILL NOT SENT after 20 minutes. Your request is saved on this phone "
+                    + "but the network is not reachable. Find a triage coordinator in person. "
+                    + "Tap “Try again” if you move somewhere with signal.",
+                es: "TODAVÍA NO ENVIADA después de 20 minutos. Su solicitud está guardada en este teléfono, "
+                    + "pero no hay conexión con la red. Busque en persona a un coordinador de emergencias. "
+                    + "Toque “Intentar de nuevo” si llega a un lugar con señal." }; }
+        };
+        function outcomeOf(result) { return result.already_logged ? SAY.duplicate(result) : SAY.received(result); }
+
+        // Red if anything at all is unsent, whatever else went well.
+        function show(notes) {
+            var states = notes.map(function (n) { return n.state; });
+            function any(list) { return states.some(function (s) { return list.indexOf(s) >= 0; }); }
+            statusEn.textContent = notes.map(function (n) { return n.en; }).join(" ");
+            statusEs.textContent = notes.map(function (n) { return n.es; }).join(" ");
+            statusDiv.style.color = any(['refused', 'held', 'paused']) ? RED
+                : any(['received', 'duplicate']) ? GREEN : AMBER;
+            statusDiv.dataset.state = states.join(" ");
+        }
 
         // The phone holds the request until the node confirms it.
         //
@@ -125,6 +218,7 @@
             if (result.status !== 'received') {
                 var failure = new Error('request was not stored');
                 failure.detail = result.message || '';
+                failure.detailEs = result.message_es || '';
                 // 400 means the submission itself was refused, and resending the
                 // same content would only be refused again. Everything else — a
                 // rate-limit shed, a restarting node — is worth retrying.
@@ -188,7 +282,7 @@
         var retrying = false;    // a background round is under way
         var submitting = false;  // the person just tapped submit
         // What happened to older requests while a new one was being sent.
-        var earlier = null;
+        var earlier = [];
 
         function stopRetrying() {
             if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
@@ -206,23 +300,6 @@
             retryButton.hidden = true;
             retryTimer = setTimeout(retryHeld, backoffFor(attempt));
             return true;
-        }
-
-        function receivedText(result) {
-            if (result.already_logged) {
-                // An identical message inside ten minutes is recorded against the
-                // request already in the queue. Saying so is more honest than
-                // implying a second request now exists.
-                return "We already have this request. It is in the queue"
-                    + (result.id ? " (#" + result.id + ")" : "") + " and help is being routed.";
-            }
-            return result.id
-                ? "Request #" + result.id + " received. Help is being routed."
-                : "Request received. Help is being routed.";
-        }
-        function refusedText(error) {
-            return "NOT SENT. " + (error.detail ? error.detail + " " : "")
-                + "If this keeps failing, find a triage coordinator in person.";
         }
 
         // A refused request has left the phone's list, so put the words back in
@@ -243,14 +320,13 @@
 
             retrying = true;
             attempt++;
-            var notes = [], refused = false;
+            var notes = [];
             for (var i = 0; i < queue.length; i++) {
                 var outcome = await deliver(queue[i]);
                 if (outcome.result) {
-                    notes.push(receivedText(outcome.result));
+                    notes.push(outcomeOf(outcome.result));
                 } else if (outcome.error.retryable === false) {
-                    refused = true;
-                    notes.push(refusedText(outcome.error));
+                    notes.push(SAY.refused(outcome.error));
                     handBack(queue[i].payload);
                 } else if (outcome.error.blocked) {
                     break;
@@ -265,27 +341,18 @@
             if (submitting) {
                 // "Received" on screen now would read as the new request having
                 // arrived. The submit handler reports this with its own result.
-                if (notes.length) {
-                    earlier = {
-                        text: (earlier ? earlier.text + " " : "") + notes.join(" "),
-                        refused: refused || !!(earlier && earlier.refused)
-                    };
-                }
+                earlier = earlier.concat(notes);
                 return;
             }
 
             if (scheduled) {
-                notes.push("NOT SENT YET — saved on this phone, still trying (attempt "
-                    + attempt + "). Move closer to the network if you can.");
+                notes.push(SAY.stillTrying(attempt));
             } else if (left) {
-                // Never silently. The request is still held, so this is "paused",
-                // not "lost", and the wording has to say which.
-                notes.push("STILL NOT SENT after 20 minutes. Your request is saved on this phone "
-                    + "but the network is not reachable. Find a triage coordinator in person. "
-                    + "Tap “Try again” if you move somewhere with signal.");
+                // Never silently.
+                notes.push(SAY.paused());
                 retryButton.hidden = false;
             }
-            if (notes.length) show(notes.join(" "), left || refused ? RED : GREEN);
+            if (notes.length) show(notes);
         }
 
         form.addEventListener('submit', async function (e) {
@@ -296,8 +363,8 @@
             // frightened person taps the button again.
             button.disabled = true;
             submitting = true;
-            earlier = null;
-            show("Sending... keep this page open.", AMBER);
+            earlier = [];
+            show([SAY.sending()]);
 
             var payload = {
                 name: document.getElementById('name').value,
@@ -311,32 +378,30 @@
             submitting = false;
             button.disabled = false;
 
-            var text, colour = RED;
+            var note;
             var left = waiting().length > 0;
             if (outcome.result) {
-                text = receivedText(outcome.result);
-                colour = GREEN;
+                note = outcomeOf(outcome.result);
                 // Only what was sent. They may have started on the next one.
                 if (document.getElementById('message').value === payload.message) form.reset();
             } else if (outcome.error.retryable === false) {
-                text = refusedText(outcome.error);
+                note = SAY.refused(outcome.error);
             } else {
-                // Never "sent". It is on the phone, which is not the same
-                // thing, and saying otherwise would be the worst kind of lie
-                // this page could tell.
-                text = "NOT SENT YET — saved on this phone. It will keep trying by itself. "
-                    + "Stay on this page, and move closer to the network if you can.";
+                note = SAY.held();
             }
-            if (earlier && earlier.text !== text) {
-                text += " Earlier request: " + earlier.text;
-                if (earlier.refused) colour = RED;
-            }
-            if (left && (outcome.result || outcome.error.retryable === false)) {
-                text += " An earlier request is still NOT SENT — saved on this phone, still trying.";
-                colour = RED;
-            }
-            earlier = null;
-            show(text, colour);
+            // The same outcome arrives twice when a background round had already
+            // picked this request up.
+            var notes = [note].concat(earlier.filter(function (n) { return n.en !== note.en; })
+                .map(function (n) {
+                    return { state: n.state, en: "Earlier request: " + n.en, es: "Solicitud anterior: " + n.es };
+                }));
+            if (left && note.state !== 'held') notes.push(SAY.olderHeld());
+            earlier = [];
+            show(notes);
+            // Two languages push the end of this below a small screen, and it may
+            // be the half this person can read. Only here, after a tap: a background
+            // update must not move the page under someone typing.
+            statusDiv.scrollIntoView({ block: 'nearest' });
 
             if (left) startRetrying(true);
             else { stopRetrying(); retryButton.hidden = true; }
@@ -346,7 +411,7 @@
         retryButton.addEventListener('click', function () {
             retryButton.hidden = true;
             if (!loadPending().length) return;
-            show("Trying again...", AMBER);
+            show([SAY.retrying()]);
             startRetrying(true);
         });
 
@@ -361,7 +426,7 @@
         // A request the phone carried out of range and back, or across a reload.
         (function resume() {
             if (!loadPending().length) return;
-            show("A request saved on this phone was never sent. Trying again now...", AMBER);
+            show([SAY.resuming()]);
             startRetrying(true);
         })();
     </script>

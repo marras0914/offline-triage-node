@@ -24,6 +24,12 @@ const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 
 const results = [];
 const check = (label, ok) => { results.push({ label, ok }); };
+const said = [];
+// Assert on what the page MEANS, not on its wording: copy gets reworded and
+// translated, and the suite should not have to change when it does.
+const stateOf = (env) => env.els.statusMessage.dataset.state;
+// An id or a server reason has to reach both languages.
+const bothSay = (env, re) => re.test(env.els.statusEn.textContent) && re.test(env.els.statusEs.textContent);
 
 // ---------------------------------------------------------------- environment
 function makeEnv({ fetchImpl, storage = {} }) {
@@ -35,8 +41,19 @@ function makeEnv({ fetchImpl, storage = {} }) {
     addEventListener(ev, fn) { this._handlers[ev] = fn; },
     querySelector: () => els.submit,
   });
-  for (const id of ['sosForm', 'statusMessage', 'retryNow', 'name', 'location', 'message']) els[id] = mk(id);
+  for (const id of ['sosForm', 'statusMessage', 'statusEn', 'statusEs', 'retryNow', 'name', 'location', 'message']) els[id] = mk(id);
   els.retryNow.hidden = true; // as in the markup
+  els.statusMessage.scrolls = 0;
+  els.statusMessage.scrollIntoView = function () { this.scrolls++; };
+  // Records everything the page ever says, for the translation checks at the end.
+  let state = '';
+  els.statusMessage.dataset = {
+    get state() { return state; },
+    set state(v) {
+      state = v;
+      said.push({ state: v, en: els.statusEn.textContent, es: els.statusEs.textContent });
+    },
+  };
   els.submit = mk('submit');
   els.sosForm.querySelector = () => els.submit;
   els.sosForm.reset = function () { els.name.value = els.location.value = els.message.value = ''; };
@@ -120,7 +137,7 @@ const heldFrom = (message) => ({
   await run(env);
   await submit(env);
   await new Promise((r) => setImmediate(r));
-  check('a stored request reports its id', /#7/.test(env.els.statusMessage.textContent));
+  check('a stored request reports its id', bothSay(env, /#7/));
   check('nothing is left pending after success', !env.storage['triage.pending']);
 }
 
@@ -132,7 +149,7 @@ const heldFrom = (message) => ({
   await submit(env);
   await new Promise((r) => setImmediate(r));
   check('HTTP 200 with an empty body is NOT reported as sent',
-    /NOT SENT/.test(env.els.statusMessage.textContent));
+    stateOf(env) === 'held');
 }
 
 {
@@ -142,8 +159,9 @@ const heldFrom = (message) => ({
   await submit(env);
   await new Promise((r) => setImmediate(r));
   check('a dropped network holds the request on the phone', !!env.storage['triage.pending']);
+  check('and the result is scrolled into view', env.els.statusMessage.scrolls === 1);
   check('and says NOT SENT YET rather than sent',
-    /NOT SENT YET/.test(env.els.statusMessage.textContent));
+    stateOf(env) === 'held');
   check('the held payload is what the person typed',
     heldMessages(env).join() === 'roof collapsed, person trapped');
 }
@@ -161,7 +179,7 @@ const heldFrom = (message) => ({
   await run(env);
   await submit(env);
   await env.advance(60000);
-  check('an automatic retry delivers it once back in range', /#12/.test(env.els.statusMessage.textContent));
+  check('an automatic retry delivers it once back in range', bothSay(env, /#12/));
   check('and clears it from the phone', !env.storage['triage.pending']);
 }
 
@@ -175,13 +193,13 @@ const heldFrom = (message) => ({
   check('backoff keeps 20 minutes of retries under 30 attempts', calls > 5 && calls < 30);
   check('a request that never sends is still on the phone', !!env.storage['triage.pending']);
   check('and the person is told it was not sent, not that it failed silently',
-    /STILL NOT SENT|NOT SENT/.test(env.els.statusMessage.textContent));
+    stateOf(env) === 'held');
   check('the manual retry button stays hidden while still retrying', env.els.retryNow.hidden === true);
   await env.advance(2 * 60 * 1000);
   const stopped = calls;
   await env.advance(60 * 60 * 1000);
   check('retrying stops after the give-up window', calls === stopped);
-  check('and the page says so', /STILL NOT SENT/.test(env.els.statusMessage.textContent));
+  check('and the page says so', stateOf(env) === 'paused');
   check('the manual retry button is offered once retrying stops', env.els.retryNow.hidden === false);
 }
 
@@ -194,7 +212,7 @@ const heldFrom = (message) => ({
   await new Promise((r) => setImmediate(r));
   check('a 400 is not retried', !env.storage['triage.pending']);
   check('and the server reason is shown to the person',
-    /Please describe what you need/.test(env.els.statusMessage.textContent));
+    /Please describe what you need/.test(env.els.statusEn.textContent));
 }
 
 {
@@ -214,7 +232,7 @@ const heldFrom = (message) => ({
   await submit(env);
   await new Promise((r) => setImmediate(r));
   check('a duplicate says the request is already in the queue',
-    /already have this request/i.test(env.els.statusMessage.textContent));
+    stateOf(env) === 'duplicate' && bothSay(env, /#3/));
 }
 
 {
@@ -225,7 +243,7 @@ const heldFrom = (message) => ({
   });
   await run(env);
   await env.advance(30000);
-  check('a request held across a reload is resumed and sent', /#99/.test(env.els.statusMessage.textContent));
+  check('a request held across a reload is resumed and sent', bothSay(env, /#99/));
 }
 
 {
@@ -241,11 +259,10 @@ const heldFrom = (message) => ({
   await run(env);
   await submit(env);
   await env.advance(60000);
-  const text = env.els.statusMessage.textContent;
   check('a retry refused with a 400 stops retrying', calls === 2);
   check('and no longer claims to be saved or still trying',
-    /NOT SENT/.test(text) && !/NOT SENT YET|still trying|saved on this phone/i.test(text));
-  check('and gives the server reason', /Please describe what you need/.test(text));
+    stateOf(env) === 'refused');
+  check('and gives the server reason', /Please describe what you need/.test(env.els.statusEn.textContent));
 }
 
 {
@@ -257,7 +274,7 @@ const heldFrom = (message) => ({
   });
   await run(env);
   await env.advance(60000);
-  check('a refusal after a reload is reported', /NOT SENT\. Refused/.test(env.els.statusMessage.textContent));
+  check('a refusal after a reload is reported', stateOf(env) === 'refused' && bothSay(env, /Refused\./));
   check('and hands the words back to be edited', env.els.message.value === 'typed before the reload');
 }
 
@@ -294,8 +311,7 @@ const heldFrom = (message) => ({
   });
   await run(env);
   await submit(env, 'second');
-  const text = env.els.statusMessage.textContent;
-  check('success for one request does not hide another still unsent', /#8/.test(text) && /NOT SENT/.test(text));
+  check('success for one request does not hide another still unsent', stateOf(env) === 'received held' && bothSay(env, /#8/));
   check('and the unsent one is still held', heldMessages(env).join() === 'first');
 }
 
@@ -320,6 +336,7 @@ const heldFrom = (message) => ({
   await run(env);
   env.els.message.value = 'half-typed second request';
   await env.advance(20000);
+  check('nor scroll the page under them', env.els.statusMessage.scrolls === 0);
   check('a background delivery does not wipe what is being typed',
     env.els.message.value === 'half-typed second request');
 }
@@ -345,11 +362,11 @@ const heldFrom = (message) => ({
   await tick(); await tick();
   check('a retry does not re-post a request already being sent', seen.filter((m) => m === 'second').length === 1);
   check('and an older delivery does not read as success for the new one',
-    !/received/i.test(env.els.statusMessage.textContent));
+    stateOf(env) === 'sending');
   releases.forEach((r) => r());
   await pending;
   check('and both are accounted for at the end',
-    /#2/.test(env.els.statusMessage.textContent) && /#1/.test(env.els.statusMessage.textContent));
+    bothSay(env, /#2/) && bothSay(env, /#1/));
 }
 
 {
@@ -366,7 +383,47 @@ const heldFrom = (message) => ({
   await run(env);
   await submit(env);
   await env.advance(20000);
-  check('retrying works when the phone refuses storage', /#21/.test(env.els.statusMessage.textContent));
+  check('retrying works when the phone refuses storage', bothSay(env, /#21/));
+}
+
+{
+  // The refusal reason comes from the workflow, not from this page. Read the
+  // real one, so a reworded node cannot quietly go back to English only.
+  const wf = JSON.parse(readFileSync(join(HERE, '../n8n/workflows/sos-intake-triage.json'), 'utf8'));
+  const node = wf.nodes.find((n) => n.name === 'Reject Empty');
+  const body = new Function(`return ${node.parameters.responseBody.replace(/^=\{\{|\}\}$/g, '')}`)();
+  const env = makeEnv({ fetchImpl: ok(body, 400) });
+  await run(env);
+  await submit(env, ' ');
+  check('the workflow gives its refusal reason in both languages',
+    !!body.message && !!body.message_es && body.message !== body.message_es
+    && env.els.statusEn.textContent.includes(body.message)
+    && env.els.statusEs.textContent.includes(body.message_es));
+}
+
+{
+  // The manual retry, which nothing above taps.
+  const env = makeEnv({ fetchImpl: netFail() });
+  await run(env);
+  await submit(env);
+  env.els.retryNow._handlers.click();
+  check('tapping "Try again" says that it is trying', stateOf(env) === 'retrying');
+}
+
+{
+  // Across everything the page said in every test above. A new status that is
+  // never exercised, or is left in English, fails here.
+  const seen = new Set(said.flatMap((s) => s.state.split(' ')));
+  const states = [...script.matchAll(/state: '(\w+)'/g)].map((m) => m[1]);
+  check('every status the page can show is covered by these tests',
+    states.length > 0 && states.every((s) => seen.has(s)));
+  check('every status is shown in both languages', said.every((s) => s.en && s.es && s.en !== s.es));
+  const unsent = said.filter((s) => /held|paused|refused/.test(s.state));
+  check('and "not sent" is unmistakable in both',
+    unsent.length > 0 && unsent.every((s) => /NOT SENT/.test(s.en) && /NO ENVIADA/.test(s.es)));
+  const controls = html.match(/<(label|button|h2)\b[\s\S]*?<\/\1>/g);
+  check('every label, button and heading has marked-up Spanish',
+    controls.length === 6 && controls.every((c) => /<span lang="es">[^<]+<\/span>/.test(c)));
 }
 
 // ============================================================ report
