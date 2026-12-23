@@ -37,7 +37,9 @@ PG_PW="$(rand_hex)"
 RO_PW="$(rand_hex)"
 COORD_PW="$(rand_hex)"
 
-cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
+# -v because the postgres image declares a volume: without it every run leaves an
+# anonymous 77MB data directory behind.
+cleanup() { docker rm -f -v "$NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 printf 'Schema tests on %s\n\n' "$IMAGE"
